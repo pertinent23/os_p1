@@ -5,6 +5,7 @@
 
 // Can be udpated for testing purposes
 #define MAX_ALLOC_SIZE_BITS 32 // 2^32 = 4GB
+
 #define MIN_ALLOC_SIZE_BITS 20 // 2^20 = 1MB
 
 //#define MAX_ALLOC_SIZE_BITS 4 // 2^4 = 16 bytes
