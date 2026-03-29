@@ -1,336 +1,209 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <assert.h>
-#include <math.h>
 #include <sys/mman.h>
 #include "binary_buddy.h"
 
 /*
- * Initalize the structures needed for the buddy allocator.
- * Returns 0 on success, -1 on failure.
- */
-static int init_structures(const void *memory_base, size_t size);
+* Initalize the structures needed for the buddy allocator.
+* Returns 0 on success, -1 on failure.
+*/
+static int init_structures(const void* memory_base, size_t size);
 
 /*
- * Free the buddy allocator's internal data structures.
- */
+* Free the buddy allocator's internal data structures.
+*/
 static void free_structures();
 
-/*
- * Find a free block of memory of the given size.
- * Returns a pointer to the block if found, NULL otherwise.
- */
-static Node *find_free_block(size_t block_size);
-
-/*
- * Split a block of memory into two smaller blocks.
- */
-static Node *split_block(Node *node, size_t current_size);
-
-/*
- * Mark a block of memory as allocated.
- */
-static void mark_block_allocated(Node *node, size_t block_size);
-
-/*
- * Get the order of the block size that can accommodate the requested size.
- * Returns the order on success, -1 on failure.
- */
-static int request_order(size_t size);
-
-/*
- * Get the next power of 2 greater than or equal to the given size.
- */
-static int next_power_of_2(size_t size);
-
-/* ------------------- START PROTECTED CODE ------------------- */
+// ------------------- START PROTECTED CODE -------------------
 
 Allocator a;
 
-void *init_buddy(size_t size)
-{
-    void *memory_base = mmap(NULL, size, PROT_READ | PROT_WRITE,
-                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (memory_base == MAP_FAILED)
-    {
+void* init_buddy(size_t size){
+    void* memory_base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory_base == MAP_FAILED) {
         perror("mmap");
         return NULL;
     }
-
-    if (init_structures(memory_base, size) != 0)
-    {
+    
+    if (init_structures(memory_base, size) != 0) { 
         munmap(memory_base, size);
         return NULL;
     }
-
+    
     return memory_base;
 }
 
-int free_buddy()
-{
+int free_buddy() {
     free_structures();
-    return munmap((void *)a.base, a.total_size);
+    return munmap((void*)a.base, a.total_size);
 }
 
-size_t get_used_space()
-{
+size_t get_used_space(){
     return a.used_space;
 }
 
-/* ------------------- END PROTECTED CODE ------------------- */
+// ------------------- END PROTECTED CODE -------------------
 
-void *balloc(size_t size)
-{
-    if (size == 0 || size > a.total_size)
-    {
+void* balloc(size_t size) {
+    if (size == 0 || size > a.total_size) return NULL;
+    
+    // Calculate the target size (T), which must be a power of 2 >= max(size, M)
+    size_t T = a.MINIMUM_ALLOC_SIZE;
+    while (T < size) {
+        if (T == 0) return NULL; // Overflow guard
+        T *= 2;
+    }
+    
+    if (T > a.total_size) {
         return NULL;
     }
-
-    size_t alloc_size = next_power_of_2(size);
-    if (alloc_size < MIN_ALLOC_SIZE)
-    {
-        alloc_size = MIN_ALLOC_SIZE;
-    }
-
-    int target_order = request_order(alloc_size);
-    if (target_order == -1)
-    {
-        return NULL;
-    }
-
-    Node *block = find_free_block(alloc_size);
-    if (block == NULL)
-    {
-        return NULL;
-    }
-
-    while (block->order > target_order)
-    {
-        block = split_block(block, a.free_lists[block->order].block_size);
-        if (block == NULL)
-        {
-            return NULL;
+    
+    // Check if the root has enough contiguous free space
+    if (a.tree[1] < T) {
+        return NULL; // Not enough space
+    } 
+    
+    // Traverse the tree to find the appropriate block
+    size_t i = 1;
+    size_t current_size = a.total_size;
+    size_t offset = 0;
+    
+    while (current_size > T) {
+        current_size /= 2;
+        // Always favor the left child to satisfy the "lowest address" policy
+        if (a.tree[2 * i] >= T) {
+            i = 2 * i;
+        } else {
+            i = 2 * i + 1;
+            offset += current_size;
         }
     }
-
-    mark_block_allocated(block, alloc_size);
-
-    return (void *)((char *)a.base + block->offset);
+    
+    // Mark the node as allocated
+    a.node_is_allocated[i] = 1;
+    a.tree[i] = 0; // 0 free space remaining in this subtree
+    a.used_space += current_size;
+    
+    // Update the max free space available in all ancestors
+    size_t parent = i / 2;
+    size_t node_size = current_size * 2;
+    
+    while (parent > 0) {
+        size_t left = a.tree[2 * parent];
+        size_t right = a.tree[2 * parent + 1];
+        if (left == node_size / 2 && right == node_size / 2) {
+            a.tree[parent] = node_size; // Both children completely free -> parent is completely free
+        } else {
+            a.tree[parent] = (left > right) ? left : right; // Max of the two children
+        }
+        parent /= 2;
+        node_size *= 2;
+    }
+    
+    return (void*)((char*)a.base + offset);
 }
 
-void bfree(void *ptr)
-{
+void bfree(void* ptr) {
+    if (!ptr) return;
+    
+    // Validate pointer bounds
+    if (ptr < a.base || (char*)ptr >= (char*)a.base + a.total_size) return;
+    
+    size_t offset = (char*)ptr - (char*)a.base;
+    
+    // The offset must be aligned with the minimum block size
+    if (offset % a.MINIMUM_ALLOC_SIZE != 0) return;
+    
+    // Locate the corresponding leaf node in the tree
+    size_t i = a.NUMBER_OF_LEAF_NODES + (offset / a.MINIMUM_ALLOC_SIZE);
+    size_t node_size = a.MINIMUM_ALLOC_SIZE;
+    
+    // Climb up the tree to find exactly which node was allocated
+    int found = 0;
+    while (i > 0) {
+        if (a.node_is_allocated[i]) {
+            found = 1;
+            break;
+        }
+        i /= 2;
+        node_size *= 2;
+    }
+    
+    // Prevent double-free or freeing an invalid pointer
+    if (!found) return; 
+    
+    // Mark as free
+    a.node_is_allocated[i] = 0;
+    a.tree[i] = node_size; // The entire block is now free
+    a.used_space -= node_size;
+    
+    // Update the ancestors (merging buddies logic is naturally handled here)
+    size_t parent = i / 2;
+    node_size *= 2;
+    
+    while (parent > 0) {
+        size_t left = a.tree[2 * parent];
+        size_t right = a.tree[2 * parent + 1];
+        if (left == node_size / 2 && right == node_size / 2) {
+            a.tree[parent] = node_size; // Buddies merged!
+        } else {
+            a.tree[parent] = (left > right) ? left : right;
+        }
+        parent /= 2;
+        node_size *= 2;
+    }
 }
 
-static int init_structures(const void *memory_base, size_t size)
-{
-    assert(memory_base != NULL && size > 0);
-
+static int init_structures(const void* memory_base, size_t size){
     a.base = memory_base;
     a.total_size = size;
     a.used_space = 0;
-    a.allocated_list = NULL;
+    
+    // Calculate minimum size from macro
+    a.MINIMUM_ALLOC_SIZE = (size_t)1 << MIN_ALLOC_SIZE_BITS;
 
-    /* initialise the free lists */
-    for (int i = 0; i <= LEVELS; i++)
-    {
-        a.free_lists[i].block_size = (size_t)(MIN_ALLOC_SIZE << i);
-        a.free_lists[i].head = NULL;
-        a.free_lists[i].tail = NULL;
+    if (size < a.MINIMUM_ALLOC_SIZE) {
+        return -1; // Total size must be at least the minimum block size
     }
-
-    /* Initialise the node pool */
-    for (int i = 0; i < MAX_DESCRIPTORS - 1; i++)
-    {
-        a.node_pool[i].next = &a.node_pool[i + 1];
-    }
-    a.node_pool[MAX_DESCRIPTORS - 1].next = NULL;
-    a.unused_nodes = &a.node_pool[0];
-
-    /* Create the initial free block */
-    Node *initial = a.unused_nodes;
-    if (initial == NULL)
-    {
+    
+    a.NUMBER_OF_LEAF_NODES = size / a.MINIMUM_ALLOC_SIZE;
+    
+    // Allocate the binary tree structure
+    // We use calloc/malloc for the metadata to avoid consuming the user mmap region
+    a.tree = (size_t*)malloc(2 * a.NUMBER_OF_LEAF_NODES * sizeof(size_t));
+    if (!a.tree) {
         return -1;
     }
-
-    a.unused_nodes = a.unused_nodes->next;
-
-    int initial_order = request_order(size);
-    if (initial_order == -1)
-    {
+    
+    a.node_is_allocated = (uint8_t*)calloc(2 * a.NUMBER_OF_LEAF_NODES, sizeof(uint8_t));
+    if (!a.node_is_allocated) {
+        free(a.tree);
         return -1;
     }
+    
+    // Initialize the tree values bottom-up
+    // Leaves
+    for (size_t i = a.NUMBER_OF_LEAF_NODES; i < 2 * a.NUMBER_OF_LEAF_NODES; i++) {
+        a.tree[i] = a.MINIMUM_ALLOC_SIZE;
+    }
 
-    initial->offset = 0;
-    initial->order = initial_order;
-    initial->next = NULL;
-
-    a.free_lists[initial_order].head = initial;
-    a.free_lists[initial_order].tail = initial;
-
+    // Internal nodes
+    for (size_t i = a.NUMBER_OF_LEAF_NODES - 1; i > 0; i--) {
+        a.tree[i] = a.tree[2 * i] + a.tree[2 * i + 1];
+    }
+    
     return 0;
 }
 
-static void free_structures()
-{
-    for (int i = 0; i <= LEVELS; i++)
-    {
-        a.free_lists[i].head = NULL;
-        a.free_lists[i].tail = NULL;
+static void free_structures() {
+    if (a.tree) {
+        free(a.tree);
+        a.tree = NULL;
     }
 
-    a.unused_nodes = NULL;
-    a.allocated_list = NULL;
-}
-
-static void insert_free_block_sorted(int order, Node *node)
-{
-    if (node == NULL)
-    {
-        return;
+    if (a.node_is_allocated) {
+        free(a.node_is_allocated);
+        a.node_is_allocated = NULL;
     }
-
-    node->next = NULL;
-
-    /* Empty list */
-    if (a.free_lists[order].head == NULL)
-    {
-        a.free_lists[order].head = node;
-        a.free_lists[order].tail = node;
-        return;
-    }
-
-    /* Insert before current head */
-    if (node->offset < a.free_lists[order].head->offset)
-    {
-        node->next = a.free_lists[order].head;
-        a.free_lists[order].head = node;
-        return;
-    }
-
-    Node *prev = a.free_lists[order].head;
-    Node *curr = a.free_lists[order].head->next;
-
-    while (curr != NULL && curr->offset < node->offset)
-    {
-        prev = curr;
-        curr = curr->next;
-    }
-
-    prev->next = node;
-    node->next = curr;
-
-    /* Inserted at the end */
-    if (curr == NULL)
-    {
-        a.free_lists[order].tail = node;
-    }
-}
-
-static Node *find_free_block(size_t block_size)
-{
-    int order = request_order(block_size); // Get the order for the requested block size
-    if (order == -1)
-    {
-        return NULL;
-    }
-
-    for (int i = order; i <= LEVELS; i++)
-    {
-        if (a.free_lists[i].head != NULL)
-        {
-            Node *block = a.free_lists[i].head; // Get the first block from the free list
-            a.free_lists[i].head = block->next; // Remove the block from the free list
-
-            if (a.free_lists[i].head == NULL)
-            {
-                a.free_lists[i].tail = NULL; // If the free list is now empty, set the tail to NULL
-            }
-
-            block->next = NULL; // Detach the block from the free list
-            return block;       // Return the found block
-        }
-    }
-
-    return NULL;
-}
-
-static Node *split_block(Node *node, size_t current_size)
-{
-    if (node == NULL)
-    {
-        return NULL;
-    }
-
-    size_t new_size = current_size / 2;
-    if (new_size < MIN_ALLOC_SIZE)
-    {
-        return NULL;
-    }
-
-    Node *new_node = a.unused_nodes;
-    if (new_node == NULL)
-    {
-        return NULL;
-    }
-
-    a.unused_nodes = a.unused_nodes->next;
-
-    /* Right buddy */
-    new_node->offset = node->offset + new_size;
-    new_node->order = node->order - 1;
-    new_node->next = NULL;
-
-    /* Left block */
-    node->order = node->order - 1;
-    node->next = NULL;
-
-    int new_order = node->order;
-
-    insert_free_block_sorted(new_order, new_node);
-
-    return node;
-}
-
-static void mark_block_allocated(Node *node, size_t block_size)
-{
-    if (node == NULL)
-    {
-        return;
-    }
-
-    a.used_space += block_size;
-
-    node->next = a.allocated_list;
-    a.allocated_list = node;
-}
-
-static int next_power_of_2(size_t size)
-{
-    if (size == 0)
-    {
-        return 1;
-    }
-
-    size_t power = (size_t)ceil(log2((double)size));
-    return (int)pow(2.0, (double)power);
-}
-
-static int request_order(size_t size)
-{
-    if (size == 0 || size > a.total_size)
-    {
-        return -1;
-    }
-
-    for (int order = 0; order <= LEVELS; order++)
-    {
-        if ((1UL << (MIN_ALLOC_SIZE_BITS + order)) >= size)
-        {
-            return order;
-        }
-    }
-
-    return -1;
 }

@@ -2,53 +2,40 @@
 #define BINARY_BUDDY_H
 
 #include <stddef.h>
+#include  <stdint.h>
 #include "buddy_size.h"
-
-// You can add code/struct here if needed
-#define LEVELS (MAX_ALLOC_SIZE_BITS - MIN_ALLOC_SIZE_BITS)
-#define MAX_DESCRIPTORS (MAX_ALLOC_SIZE / MIN_ALLOC_SIZE) // Maximum number of blocks that can be allocated
-
-typedef struct Node
-{
-    size_t offset;     // Offset of the free block from the base address
-    int order;      // Order of the block
-    struct Node *next; // Pointer to the next Node in the free list
-} Node;
-
-typedef struct FreeList
-{
-    size_t block_size; // Size of the block
-    Node *head;        // Pointer to the head of the free list for this block size
-    Node *tail;        // Pointer to the next block in the free list
-} FreeList;
 
 // ------------------- START PROTECTED CODE -------------------
 
-/*
+/** 
  * Initialize the buddy allocator with a memory region of given size.
  * Returns a pointer to the base of the memory region on success, NULL on failure.
+ * @param size The total size of the memory region to manage. Must be a power of 2 and >= MIN_ALLOC_SIZE.
  */
 void *init_buddy(size_t size);
 
-/*
+/** 
  * Release the memory region used by the buddy allocator.
- * Returns 0 on success, -1 on failure.
+ * @return 0 on success, -1 on failure.
  */
 int free_buddy();
 
-/*
+/**
  * Allocate a memory chunk of given size.
  * Returns a pointer to the allocated chunk, NULL on failure.
+ * @param size The size of the memory chunk to allocate. Must be a power of 2 and >= MIN_ALLOC_SIZE.
  */
 void *balloc(size_t size);
 
-/*
+/** 
  * Deallocate a previously allocated memory chunk.
+ * @param ptr A pointer to the memory chunk to deallocate.
  */
 void bfree(void *ptr);
 
-/*
+/** 
  * Get the total used space in bytes in the allocator.
+ * @return The total used space in bytes.
  */
 size_t get_used_space();
 
@@ -61,11 +48,10 @@ typedef struct
 
     // ------------------- END PROTECTED CODE -------------------
 
-    // Add some fields here
-    FreeList free_lists[LEVELS + 1]; // Array of free lists for each block size
-    Node node_pool[MAX_DESCRIPTORS]; // Pool of nodes for the free lists
-    Node *unused_nodes; // Pointer to the head of the list of unused nodes in the node pool
-    Node *allocated_list; // Pointer to the head of the list of allocated blocks
+    size_t* tree; // Array representing the binary tree of free space
+    uint8_t* node_is_allocated; // Parallel array to track allocated nodes
+    size_t MINIMUM_ALLOC_SIZE; // Minimum block size
+    size_t NUMBER_OF_LEAF_NODES; // Number of leaf nodes (total_size / M)
 
 } Allocator; // Cannot modify the name of this struct, but you can add fields to it
 
