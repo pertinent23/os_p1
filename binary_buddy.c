@@ -244,9 +244,10 @@ static int init_structures(const void* memory_base, size_t size){
         return -1; // Échec de l'allocation des métadonnées
     }
     
-    a.node_is_allocated = (uint8_t*)calloc(2 * a.NUMBER_OF_LEAF_NODES, sizeof(uint8_t));
+    size_t alloc_bytes = 2 * a.NUMBER_OF_LEAF_NODES * sizeof(uint8_t);
+    a.node_is_allocated = (uint8_t*)mmap(NULL, alloc_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     
-    if (!a.node_is_allocated) {
+    if (a.node_is_allocated == MAP_FAILED) {
         // En cas d'erreur système, on évite les fuites mémoires avant de quitter
         munmap(a.tree, tree_bytes);
         a.tree = NULL;
@@ -258,15 +259,14 @@ static int init_structures(const void* memory_base, size_t size){
 
 static void free_structures() {
     if (a.tree) {
-        // L'arbre ayant été alloué avec mmap, on doit utiliser munmap pour le libérer
         size_t tree_bytes = 2 * a.NUMBER_OF_LEAF_NODES * sizeof(size_t);
         munmap(a.tree, tree_bytes);
-        a.tree = NULL; // Sécurité contre les "dangling pointers"
+        a.tree = NULL;
     }
     
     if (a.node_is_allocated) {
-        // Le tableau de marquage a été alloué avec calloc, on utilise free
-        free(a.node_is_allocated);
+        size_t alloc_bytes = 2 * a.NUMBER_OF_LEAF_NODES * sizeof(uint8_t);
+        munmap(a.node_is_allocated, alloc_bytes);
         a.node_is_allocated = NULL;
     }
 }
