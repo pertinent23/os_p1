@@ -1,0 +1,4 @@
+gcc binary_buddy.c main.c -Wall -Wextra -pedantic -o main -lm
+time ./main
+valgrind --leak-check=full ./main
+tar -czf group_17.tar.gz binary_buddy.{c,h}

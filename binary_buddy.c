@@ -4,6 +4,9 @@
 #include <sys/mman.h>
 #include "binary_buddy.h"
 
+// Valeur pour indiquer qu'un nœud ne possède plus aucun espace libre
+#define FULLY_ALLOCATED ((size_t)-1)
+
 /*
 * Initalize the structures needed for the buddy allocator.
 * Returns 0 on success, -1 on failure.
@@ -45,26 +48,53 @@ size_t get_used_space(){
 
 // ------------------- END PROTECTED CODE -------------------
 
+/**
+ * Calcule la profondeur d'un nœud dans l'arbre en fonction de son index.
+ * La racine (1) est à la profondeur 0. Ses enfants (2, 3) à la profondeur 1, etc.
+ * @param i L'index du nœud dans l'arbre binaire.
+ */
+static inline int get_depth(size_t i) {
+    int depth = 0;
+    while (i > 1) {
+        i /= 2;
+        depth++;
+    }
+    return depth;
+}
+
+/**
+ * Récupère l'espace libre disponible d'un nœud.
+ * Utilise l'approche "Lazy" : si la case vaut 0, on calcule sa taille mathématiquement.
+ * @param i L'index du nœud dans l'arbre binaire.
+*/
+static inline size_t get_capacity(size_t i) {
+    size_t val = a.tree[i];
+    
+    // Si la valeur a été modifiée par notre programme
+    if (val != 0) {
+        return (val == FULLY_ALLOCATED) ? 0 : val;
+    }
+    
+    // Si la valeur est 0, le nœud est "vierge" (totalement libre).
+    // On calcule sa capacité maximale en fonction de sa profondeur.
+    int depth = get_depth(i);
+    return a.total_size / ((size_t)1 << depth);
+}
+
 void* balloc(size_t size) {
     if (size == 0 || size > a.total_size) return NULL;
     
-    // Calculate the target size (T), which must be a power of 2 >= max(size, M)
+    // Calculer la taille cible (T) qui est une puissance de 2
     size_t T = a.MINIMUM_ALLOC_SIZE;
     while (T < size) {
-        if (T == 0) return NULL; // Overflow guard
+        if (T == 0) return NULL; // Sécurité anti-overflow
         T *= 2;
     }
     
-    if (T > a.total_size) {
-        return NULL;
-    }
+    // Vérifier si la racine a assez de place
+    if (get_capacity(1) < T) return NULL; 
     
-    // Check if the root has enough contiguous free space
-    if (a.tree[1] < T) {
-        return NULL; // Not enough space
-    } 
-    
-    // Traverse the tree to find the appropriate block
+    // Descente dans l'arbre
     size_t i = 1;
     size_t current_size = a.total_size;
     size_t offset = 0;
@@ -73,16 +103,17 @@ void* balloc(size_t size) {
         current_size /= 2;
         size_t left_child = 2 * i;
         
-        if (a.tree[left_child] == current_size) {
+        // Si la branche de gauche est vierge, on plonge !
+        if (get_capacity(left_child) == current_size) {
             i = left_child;
-            // The subtree rooted at left_child is completely free and matches the size we need, so we can take it
             while (current_size > T) {
-                i = 2 * i;
+                i *= 2;
                 current_size /= 2;
             }
             break; 
         } 
-        else if (a.tree[left_child] >= T) {
+        // Sinon recherche classique (Lowest Address Policy)
+        else if (get_capacity(left_child) >= T) {
             i = left_child;
         } else {
             i = left_child + 1;
@@ -90,35 +121,34 @@ void* balloc(size_t size) {
         }
     }
     
-    // Mark the node as allocated
+    // Marquer le nœud
     a.node_is_allocated[i] = 1;
-    a.tree[i] = 0; // 0 free space remaining in this subtree
+    a.tree[i] = FULLY_ALLOCATED; 
     a.used_space += current_size;
     
-    // Update the max free space available in all ancestors
+    // Remontée : Mettre à jour la capacité des ancêtres
     size_t parent = i / 2;
+    size_t child_size = current_size; 
     size_t node_size = current_size * 2;
-    size_t child_size = current_size;
     
     while (parent > 0) {
-        size_t left = a.tree[2 * parent];
-        size_t right = a.tree[2 * parent + 1];
+        size_t left = get_capacity(2 * parent);
+        size_t right = get_capacity(2 * parent + 1);
         size_t new_val;
-
+        
         if (left == child_size && right == child_size) {
-            new_val = node_size; // Both children completely free -> parent is completely free
+            new_val = node_size; // Fusion logique
         } else {
-            new_val = (left > right) ? left : right; // Max of the two children
-        }
-
-        if (a.tree[parent] == new_val)
-        {
-            break; // No change in max free space, can stop updating ancestors
+            new_val = (left > right) ? left : right; // Maximum des enfants
         }
         
-        a.tree[parent] = new_val;
-        child_size = node_size;
+        // Si la capacité du parent ne change pas, on arrête la remontée.
+        if (get_capacity(parent) == new_val) break; 
+        
+        a.tree[parent] = (new_val == 0) ? FULLY_ALLOCATED : new_val;
+        
         parent /= 2;
+        child_size = node_size;
         node_size *= 2;
     }
     
@@ -128,19 +158,18 @@ void* balloc(size_t size) {
 void bfree(void* ptr) {
     if (!ptr) return;
     
-    // Validate pointer bounds
+    // Validation de l'adresse
     if (ptr < a.base || (char*)ptr >= (char*)a.base + a.total_size) return;
-    
     size_t offset = (char*)ptr - (char*)a.base;
     
-    // The offset must be aligned with the minimum block size
+    // Vérification de l'alignement
     if (offset % a.MINIMUM_ALLOC_SIZE != 0) return;
     
-    // Locate the corresponding leaf node in the tree
+    // Trouver la feuille de départ
     size_t i = a.NUMBER_OF_LEAF_NODES + (offset / a.MINIMUM_ALLOC_SIZE);
     size_t node_size = a.MINIMUM_ALLOC_SIZE;
     
-    // Climb up the tree to find exactly which node was allocated
+    // Remonter pour trouver le bloc exact alloué par l'utilisateur
     int found = 0;
     while (i > 0) {
         if (a.node_is_allocated[i]) {
@@ -151,77 +180,77 @@ void bfree(void* ptr) {
         node_size *= 2;
     }
     
-    // Prevent double-free or freeing an invalid pointer
-    if (!found) return; 
+    if (!found) return; // Anti double-free
     
-    // Mark as free
+    // Libérer le nœud en le remettant dans son état "vierge"
     a.node_is_allocated[i] = 0;
-    a.tree[i] = node_size; // The entire block is now free
+    a.tree[i] = 0; // 0 = capacité maximale théorique
     a.used_space -= node_size;
     
-    // Update the ancestors (merging buddies logic is naturally handled here)
+    // Remontée : Fusion (Merging)
     size_t parent = i / 2;
     size_t child_size = node_size;
     node_size *= 2;
     
     while (parent > 0) {
-        size_t left = a.tree[2 * parent];
-        size_t right = a.tree[2 * parent + 1];
+        size_t left = get_capacity(2 * parent);
+        size_t right = get_capacity(2 * parent + 1);
         size_t new_val;
-        
+
         if (left == child_size && right == child_size) {
-            new_val = node_size; // Buddies merged!
+            new_val = node_size; // Buddies fusionnés
         } else {
             new_val = (left > right) ? left : right;
         }
-
-        if (a.tree[parent] == new_val) {
-            break; // No change in max free space, can stop updating ancestors
-        }   
-
-        a.tree[parent] = new_val;
-        child_size = node_size;
+        
+        // OPTIMISATION : Early Exit
+        if (get_capacity(parent) == new_val) break;
+        
+        // Si le bloc redevient totalement libre, on le remet à 0 (vierge)
+        if (new_val == node_size) {
+            a.tree[parent] = 0; 
+        } else {
+            a.tree[parent] = new_val;
+        }
+        
         parent /= 2;
+        child_size = node_size;
         node_size *= 2;
     }
 }
 
+
 static int init_structures(const void* memory_base, size_t size){
+    // Initialisation des métadonnées de base
     a.base = memory_base;
     a.total_size = size;
     a.used_space = 0;
     
-    // Calculate minimum size from macro
+    // Calcul des constantes de taille
+    // Utilisation d'un décalage de bits (1 << N) standard, portable et rapide
     a.MINIMUM_ALLOC_SIZE = (size_t)1 << MIN_ALLOC_SIZE_BITS;
-
+    
+    // Sécurité : L'espace total fourni par le mmap parent doit pouvoir contenir au moins un bloc
     if (size < a.MINIMUM_ALLOC_SIZE) {
-        return -1; // Total size must be at least the minimum block size
+        return -1; 
     }
     
     a.NUMBER_OF_LEAF_NODES = size / a.MINIMUM_ALLOC_SIZE;
     
-    // Allocate the binary tree structure
-    // We use calloc/malloc for the metadata to avoid consuming the user mmap region
-    a.tree = (size_t*)malloc(2 * a.NUMBER_OF_LEAF_NODES * sizeof(size_t));
-    if (!a.tree) {
-        return -1;
+    size_t tree_bytes = 2 * a.NUMBER_OF_LEAF_NODES * sizeof(size_t);
+    a.tree = (size_t*)mmap(NULL, tree_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    
+    if (a.tree == MAP_FAILED) {
+        return -1; // Échec de l'allocation des métadonnées
     }
     
     a.node_is_allocated = (uint8_t*)calloc(2 * a.NUMBER_OF_LEAF_NODES, sizeof(uint8_t));
-    if (!a.node_is_allocated) {
-        free(a.tree);
-        return -1;
-    }
     
-    // Initialize the tree values bottom-up
-    // Leaves
-    for (size_t i = a.NUMBER_OF_LEAF_NODES; i < 2 * a.NUMBER_OF_LEAF_NODES; i++) {
-        a.tree[i] = a.MINIMUM_ALLOC_SIZE;
-    }
-
-    // Internal nodes
-    for (size_t i = a.NUMBER_OF_LEAF_NODES - 1; i > 0; i--) {
-        a.tree[i] = a.tree[2 * i] + a.tree[2 * i + 1];
+    if (!a.node_is_allocated) {
+        // En cas d'erreur système, on évite les fuites mémoires avant de quitter
+        munmap(a.tree, tree_bytes);
+        a.tree = NULL;
+        return -1;
     }
     
     return 0;
@@ -229,11 +258,14 @@ static int init_structures(const void* memory_base, size_t size){
 
 static void free_structures() {
     if (a.tree) {
-        free(a.tree);
-        a.tree = NULL;
+        // L'arbre ayant été alloué avec mmap, on doit utiliser munmap pour le libérer
+        size_t tree_bytes = 2 * a.NUMBER_OF_LEAF_NODES * sizeof(size_t);
+        munmap(a.tree, tree_bytes);
+        a.tree = NULL; // Sécurité contre les "dangling pointers"
     }
-
+    
     if (a.node_is_allocated) {
+        // Le tableau de marquage a été alloué avec calloc, on utilise free
         free(a.node_is_allocated);
         a.node_is_allocated = NULL;
     }
