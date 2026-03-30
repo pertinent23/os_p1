@@ -71,11 +71,21 @@ void* balloc(size_t size) {
     
     while (current_size > T) {
         current_size /= 2;
-        // Always favor the left child to satisfy the "lowest address" policy
-        if (a.tree[2 * i] >= T) {
-            i = 2 * i;
+        size_t left_child = 2 * i;
+        
+        if (a.tree[left_child] == current_size) {
+            i = left_child;
+            // The subtree rooted at left_child is completely free and matches the size we need, so we can take it
+            while (current_size > T) {
+                i = 2 * i;
+                current_size /= 2;
+            }
+            break; 
+        } 
+        else if (a.tree[left_child] >= T) {
+            i = left_child;
         } else {
-            i = 2 * i + 1;
+            i = left_child + 1;
             offset += current_size;
         }
     }
@@ -88,15 +98,26 @@ void* balloc(size_t size) {
     // Update the max free space available in all ancestors
     size_t parent = i / 2;
     size_t node_size = current_size * 2;
+    size_t child_size = current_size;
     
     while (parent > 0) {
         size_t left = a.tree[2 * parent];
         size_t right = a.tree[2 * parent + 1];
-        if (left == node_size / 2 && right == node_size / 2) {
-            a.tree[parent] = node_size; // Both children completely free -> parent is completely free
+        size_t new_val;
+
+        if (left == child_size && right == child_size) {
+            new_val = node_size; // Both children completely free -> parent is completely free
         } else {
-            a.tree[parent] = (left > right) ? left : right; // Max of the two children
+            new_val = (left > right) ? left : right; // Max of the two children
         }
+
+        if (a.tree[parent] == new_val)
+        {
+            break; // No change in max free space, can stop updating ancestors
+        }
+        
+        a.tree[parent] = new_val;
+        child_size = node_size;
         parent /= 2;
         node_size *= 2;
     }
@@ -140,16 +161,26 @@ void bfree(void* ptr) {
     
     // Update the ancestors (merging buddies logic is naturally handled here)
     size_t parent = i / 2;
+    size_t child_size = node_size;
     node_size *= 2;
     
     while (parent > 0) {
         size_t left = a.tree[2 * parent];
         size_t right = a.tree[2 * parent + 1];
-        if (left == node_size / 2 && right == node_size / 2) {
-            a.tree[parent] = node_size; // Buddies merged!
+        size_t new_val;
+        
+        if (left == child_size && right == child_size) {
+            new_val = node_size; // Buddies merged!
         } else {
-            a.tree[parent] = (left > right) ? left : right;
+            new_val = (left > right) ? left : right;
         }
+
+        if (a.tree[parent] == new_val) {
+            break; // No change in max free space, can stop updating ancestors
+        }   
+
+        a.tree[parent] = new_val;
+        child_size = node_size;
         parent /= 2;
         node_size *= 2;
     }
