@@ -2,3 +2,4 @@ gcc binary_buddy.c main.c -Wall -Wextra -pedantic -o main -lm
 time ./main
 valgrind --leak-check=full ./main
 tar -czf group_17.tar.gz binary_buddy.{c,h}
+gcc binary_buddy.c benchmark.c -O3 -march=native -Wall -Wextra -std=gnu11 -o benchmark -lm && ./benchmark
