@@ -49,8 +49,6 @@ typedef struct
     // ------------------- END PROTECTED CODE -------------------
 
     size_t* tree; // Array representing the binary tree of free space
-    uint8_t* node_is_allocated; // Parallel array to track allocated nodes
-    size_t MINIMUM_ALLOC_SIZE; // Minimum block size
     size_t NUMBER_OF_LEAF_NODES; // Number of leaf nodes (total_size / M)
 
 } Allocator; // Cannot modify the name of this struct, but you can add fields to it

@@ -49,8 +49,8 @@ void* balloc(size_t size) {
     if (size == 0 || size > a.total_size) return NULL;
     
     // Calculate the target size (T), which must be a power of 2 >= max(size, M)
-    size_t T = a.MINIMUM_ALLOC_SIZE;
-    if (size > a.MINIMUM_ALLOC_SIZE) {
+    size_t T = MIN_ALLOC_SIZE;
+    if (size > MIN_ALLOC_SIZE) {
         // Utilisation d'une instruction CPU native O(1) pour remplacer la boucle while
         T = (size_t)1 << (64 - __builtin_clzll((unsigned long long)(size - 1)));
     }
@@ -81,8 +81,6 @@ void* balloc(size_t size) {
         }
     }
     
-    // Mark the node as allocated
-    a.node_is_allocated[i] = 1;
     a.tree[i] = 0; // 0 free space remaining in this subtree
     a.used_space += current_size;
     
@@ -125,16 +123,16 @@ void bfree(void* ptr) {
     size_t offset = (char*)ptr - (char*)a.base;
     
     // The offset must be aligned with the minimum block size
-    if ((offset & (a.MINIMUM_ALLOC_SIZE - 1)) != 0) return;
+    if ((offset & (MIN_ALLOC_SIZE - 1)) != 0) return;
     
     // Locate the corresponding leaf node in the tree
-    size_t i = a.NUMBER_OF_LEAF_NODES + (offset / a.MINIMUM_ALLOC_SIZE);
-    size_t node_size = a.MINIMUM_ALLOC_SIZE;
+    size_t i = a.NUMBER_OF_LEAF_NODES + (offset / MIN_ALLOC_SIZE);
+    size_t node_size = MIN_ALLOC_SIZE;
     
     // Climb up the tree to find exactly which node was allocated
     int found = 0;
     while (i > 0) {
-        if (a.node_is_allocated[i]) {
+        if (a.tree[i] == 0) {
             found = 1;
             break;
         }
@@ -145,8 +143,6 @@ void bfree(void* ptr) {
     // Prevent double-free or freeing an invalid pointer
     if (!found) return; 
     
-    // Mark as free
-    a.node_is_allocated[i] = 0;
     a.tree[i] = node_size; // The entire block is now free
     a.used_space -= node_size;
     
@@ -181,15 +177,12 @@ static int init_structures(const void* memory_base, size_t size){
     a.base = memory_base;
     a.total_size = size;
     a.used_space = 0;
-    
-    // Calculate minimum size from macro
-    a.MINIMUM_ALLOC_SIZE = (size_t)1 << MIN_ALLOC_SIZE_BITS;
 
-    if (size < a.MINIMUM_ALLOC_SIZE) {
+    if (size < MIN_ALLOC_SIZE) {
         return -1; // Total size must be at least the minimum block size
     }
     
-    a.NUMBER_OF_LEAF_NODES = size / a.MINIMUM_ALLOC_SIZE;
+    a.NUMBER_OF_LEAF_NODES = size / MIN_ALLOC_SIZE;
     
     // Allocate the binary tree structure
     // We use calloc/malloc for the metadata to avoid consuming the user mmap region
@@ -198,16 +191,10 @@ static int init_structures(const void* memory_base, size_t size){
         return -1;
     }
     
-    a.node_is_allocated = (uint8_t*)calloc(2 * a.NUMBER_OF_LEAF_NODES, sizeof(uint8_t));
-    if (!a.node_is_allocated) {
-        free(a.tree);
-        return -1;
-    }
-    
     // Initialize the tree values bottom-up
     // Leaves
     for (size_t i = a.NUMBER_OF_LEAF_NODES; i < 2 * a.NUMBER_OF_LEAF_NODES; i++) {
-        a.tree[i] = a.MINIMUM_ALLOC_SIZE;
+        a.tree[i] = MIN_ALLOC_SIZE;
     }
 
     // Internal nodes
@@ -222,10 +209,5 @@ static void free_structures() {
     if (a.tree) {
         free(a.tree);
         a.tree = NULL;
-    }
-
-    if (a.node_is_allocated) {
-        free(a.node_is_allocated);
-        a.node_is_allocated = NULL;
     }
 }
